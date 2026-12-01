@@ -1,0 +1,125 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Neutral surfaces are shared; palettes only change the accent. */
+:root {
+  --bg: #f6f3ee;
+  --surface: #ffffff;
+  --surface-2: #efe9e1;
+  --line: #e4dcd1;
+  --ink: #1d1410;
+  --muted: #7a6d63;
+  --good: #3f7d4e;
+  --bad: #b4482f;
+  --accent-ink: #ffffff;
+  --accent: #e2632b;
+  --accent-soft: #f7dccd;
+}
+:root.dark {
+  --bg: #15110e;
+  --surface: #1e1915;
+  --surface-2: #29221c;
+  --line: #352d26;
+  --ink: #f1ebe4;
+  --muted: #a39586;
+  --good: #73ab80;
+  --bad: #d98166;
+  --accent-soft: #3d2519;
+}
+:root[data-palette='forest'] {
+  --accent: #2f6b4f;
+  --accent-soft: #d5e6dc;
+}
+:root.dark[data-palette='forest'] {
+  --accent: #4e8f6d;
+  --accent-soft: #1d3127;
+}
+:root[data-palette='navy'] {
+  --accent: #2d4a7a;
+  --accent-soft: #d6deec;
+}
+:root.dark[data-palette='navy'] {
+  --accent: #5677ae;
+  --accent-soft: #1c2536;
+}
+:root[data-palette='burgundy'] {
+  --accent: #8a2f3c;
+  --accent-soft: #eed6d9;
+}
+:root.dark[data-palette='burgundy'] {
+  --accent: #b3525f;
+  --accent-soft: #351c20;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+button,
+a,
+input,
+select,
+textarea,
+label {
+  touch-action: manipulation;
+}
+/* iOS zooms into inputs under 16px; keep them at 16px or more. */
+input,
+select,
+textarea {
+  font-size: 16px;
+}
+.no-callout {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+/* While the opening plays, staggered parts wait hidden. */
+.intro [data-stagger] {
+  opacity: 0;
+}
+input[type='number'] {
+  -moz-appearance: textfield;
+}
+input::-webkit-outer-spin-button,
+input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
