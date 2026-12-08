@@ -7,18 +7,18 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Training" />
+    <meta name="apple-mobile-web-app-title" content="Hoops Lab" />
     <link rel="icon" type="image/svg+xml" href="./icon.svg" />
     <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <title>Training Tracker</title>
+    <title>Hoops Lab</title>
     <script>
       // Apply the saved appearance before first paint so there is no colour flash.
       try {
-        var t = JSON.parse(localStorage.getItem('tt-theme') || '{}');
-        var mode = t.appearance || 'auto';
-        var dark = mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
-        document.documentElement.classList.toggle('dark', dark);
-        document.documentElement.dataset.palette = t.palette || 'hardwood';
+        var t = JSON.parse(localStorage.getItem('tt-theme') || '{}')
+        var mode = t.appearance || 'auto'
+        var dark = mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.classList.toggle('dark', dark)
+        document.documentElement.dataset.palette = t.palette || 'hardwood'
       } catch (e) {}
     </script>
   </head>

@@ -13,14 +13,14 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg', 'apple-touch-icon.png'],
       manifest: {
-        name: 'Training Tracker',
-        short_name: 'Training',
-        description: 'Gym, jump and basketball progress tracker',
+        name: 'Hoops Lab',
+        short_name: 'Hoops Lab',
+        description: 'Personal training: jumps, speed, strength, daily reps',
         start_url: '.',
         scope: '.',
         display: 'standalone',
         orientation: 'portrait',
-        background_color: '#f6f3ee',
+        background_color: '#1d1410',
         theme_color: '#f6f3ee',
         icons: [
           { src: 'icon-192.png', sizes: '192x192', type: 'image/png' },

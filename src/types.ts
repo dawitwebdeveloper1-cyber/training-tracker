@@ -2,33 +2,90 @@
 // Display units (kg, cm) are converted only at the edges (see lib/units.ts).
 
 export type Weekday = 0 | 1 | 2 | 3 | 4 | 5 | 6 // 0 = Sunday, like Date#getDay
-export type DayKind = 'gym' | 'court' | 'rest'
 
-/** What a block logs per set. */
+/** What an exercise logs per set. */
 export type Metric =
-  | 'check' // just tick it off
+  | 'check' // just tick it off (warm-up, drills, basketball)
   | 'weightReps' // weight × reps
   | 'reps'
-  | 'time' // seconds, lower is better
-  | 'height' // inches, higher is better
-  | 'count' // e.g. suicides
+  | 'time' // seconds, lower is better (sprints, suicides)
+  | 'hold' // seconds, higher is better (plank)
+  | 'height' // inches, higher is better (reach / touch)
+  | 'distance' // inches, higher is better (broad jump)
 
-export type LiftKey = 'trapBar' | 'bench' | 'backSquat' | 'frontSquat'
+export type LiftKey = 'bench' | 'latPulldown' | 'backSquat' | 'trapBar' | 'rdl'
 
-export interface PlanBlock {
+/**
+ * Which part of the week an exercise belongs to. When a day is missed, each part moves as one piece.
+ * Priority when rebuilding: jumpsLegs, fullUpper, speed, lightUpper; core keeps about 3 a week.
+ */
+export type Module = 'warmup' | 'speed' | 'jumpsLegs' | 'fullUpper' | 'lightUpper' | 'core' | 'court' | 'conditioning'
+
+/** How the 12-week jump program changes an exercise. */
+export type JumpTag = 'depth' | 'approach' | 'plyo' | 'contrast' | 'sprint'
+
+/** Accessory family, for the every-4-weeks swap suggestions. Main lifts have none. */
+export type SwapGroup =
+  | 'inclinePress'
+  | 'shoulderPress'
+  | 'row'
+  | 'lateralRaise'
+  | 'rearDelt'
+  | 'biceps'
+  | 'triceps'
+  | 'chestLight'
+  | 'wrist'
+  | 'calves'
+  | 'hamstring'
+  | 'lunge'
+  | 'abs'
+
+export interface PlanExercise {
   id: string
   name: string
-  detail: string
-  minutes: number
+  sets: number
+  /** Free text shown after the sets: "6", "8 / leg", "45 s", "3 max". */
+  reps: string
   metric: Metric
+  /** Rest after each set, seconds. */
+  restSec: number
+  module: Module
+  /** Fixed-length block (warm-up, drills, basketball): counts this many minutes instead of sets. */
+  minutes?: number
+  perSide?: boolean
   liftKey?: LiftKey
+  /** Leg lift: shows "Leave ~2 reps in the tank." */
+  legLift?: boolean
+  tag?: JumpTag
+  swap?: SwapGroup
+  note?: string
+  /** Added by the jump program for this week (never stored in the plan). */
+  phaseNote?: string
+  /** Set when the week was rebuilt and this moved here from another day. */
+  movedFrom?: Weekday
 }
 
 export interface PlanDay {
   weekday: Weekday
   title: string
-  kind: DayKind
-  blocks: PlanBlock[]
+  exercises: PlanExercise[]
+  /** In an adjusted week: you said you can't go this day. */
+  off?: boolean
+}
+
+export interface DroppedItem {
+  name: string
+  from: Weekday
+  minutes: number
+  reason: string
+}
+
+/** One week's adjusted plan. No record for a week = the normal plan. */
+export interface WeekPlan {
+  monday: string // YYYY-MM-DD, key
+  days: PlanDay[] // Monday → Sunday
+  dropped: DroppedItem[]
+  updatedAt: number
 }
 
 export interface LoggedSet {
@@ -37,22 +94,15 @@ export interface LoggedSet {
   reps?: number
   seconds?: number
   inches?: number
-  count?: number
   pr?: boolean
-  note?: string
   at: number
 }
 
-export interface SessionBlock {
-  blockId: string
-  name: string
-  detail: string
-  plannedMinutes: number
-  metric: Metric
-  liftKey?: LiftKey
+/** An exercise as done in one session: a copy of the plan (after the jump program) plus what was logged. */
+export interface SessionExercise extends Omit<PlanExercise, 'id'> {
+  exId: string
   done: boolean
-  sets: LoggedSet[]
-  note?: string
+  logs: LoggedSet[]
 }
 
 export interface Session {
@@ -60,62 +110,96 @@ export interface Session {
   date: string // YYYY-MM-DD
   weekday: Weekday
   title: string
-  kind: DayKind
-  plannedMinutes: number
-  blocks: SessionBlock[]
-  /** Running timer: when it was last started (ms), or null when paused. */
-  timerStartedAt: number | null
-  /** Time banked before the current run. */
-  elapsedMs: number
-  /** Minutes trained (filled from the timer, editable). */
+  exercises: SessionExercise[]
+  /** Minutes trained (estimate or what you entered at the end). */
   minutes: number
   completed: boolean
   note?: string
   updatedAt: number
 }
 
-export interface Zone {
-  makes: number
-  attempts: number
-}
-
-export interface HoopsSession {
-  id?: number
-  date: string
-  minutes: number
-  rim: Zone
-  mid: Zone
-  three: Zone
-  suicides: number
-  note?: string
-  updatedAt: number
-}
-
-export type TestKey = 'runningVert' | 'standingVert' | 'sprint34' | 'laneAgility' | 'reactiveShuttle' | 'bench185' | 'bodyFat' | 'bodyWeight'
+export type TestKey =
+  | 'standingVert'
+  | 'approachTouch'
+  | 'sprint34'
+  | 'laneAgility'
+  | 'shuttle5105'
+  | 'broadJump'
+  | 'maxPushups'
+  | 'maxPullups'
+  | 'benchE1rm'
+  | 'squatE1rm'
+  | 'trapBarE1rm'
+  | 'bodyWeight'
 
 export interface TestEntry {
   id?: number
   date: string
   key: TestKey
-  value: number // canonical unit
+  /** Best of the tries, canonical unit. */
+  value: number
+  tries: number[]
+  /** e1RM tests: the set it came from. */
+  weight?: number
+  reps?: number
   pr?: boolean
   note?: string
 }
 
+export type DailyKind = 'pushups' | 'pullups' | 'halfPullups' | 'negatives' | 'situps'
+
+export interface DailySet {
+  id: string
+  kind: DailyKind
+  reps: number
+  at: number
+}
+
+export interface DailyLog {
+  date: string // key
+  sets: DailySet[]
+}
+
+export interface SwapSuggestion {
+  from: string
+  to: string
+  status: 'pending' | 'approved' | 'skipped'
+}
+
+export interface SwapRound {
+  phaseStart: string
+  items: SwapSuggestion[]
+}
+
 export type Appearance = 'auto' | 'light' | 'dark'
 export type Palette = 'hardwood' | 'forest' | 'navy' | 'burgundy'
+export type CourtStatus = 'yes' | 'maybe' | 'no'
 
 export interface Settings {
   id: 'settings'
+  appName: string
   weightUnit: 'lbs' | 'kg'
   lengthUnit: 'in' | 'cm'
   appearance: Appearance
   palette: Palette
-  restSeconds: number
+  /** Your goal per test (null = just track it). */
   targets: Record<TestKey, number | null>
-  /** Jump program anchor: program week (1–12) during the week starting on anchorMonday. */
-  jumpWeek: number
-  jumpAnchorMonday: string
+  /** Standing reach in inches, to turn an approach touch into a vertical. */
+  standingReach: number | null
+  /** Jump program: program week (1–12) during the week starting on programAnchorMonday. */
+  programWeek: number
+  programAnchorMonday: string
+  /** Monday you started using the app; no swap suggestions during the first phase. */
+  startMonday: string
+  /** This phase's accessory swap suggestions (made once per phase, from the second phase on). */
+  swaps: SwapRound | null
+  /** Index 0 = Sunday … 6 = Saturday. */
+  courtDays: CourtStatus[]
+  gymDays: boolean[]
+  schoolDays: boolean[]
+  schoolDayMaxMin: number
+  weekendMaxMin: number
+  dailyGoals: { pushups: number; pullups: number; situps: number }
   lastBackupAt: number | null
   backupNudgeDismissedAt: number | null
 }

@@ -1,33 +1,40 @@
 import { useEffect, useRef, useState } from 'react'
-import { usePlan, useSettings } from './db'
+import { usePlan, useSettings, useWeeks } from './db'
 import { applyTheme, watchSystemTheme } from './lib/theme'
 import { ErrorBoundary } from './components/ErrorBoundary'
-import { GearIcon, HoopIcon, LogIcon, ProgressIcon, TodayIcon } from './components/icons'
+import { DailyIcon, GearIcon, ProgressIcon, TodayIcon, WeekIcon } from './components/icons'
 import { RestTimerProvider } from './components/RestTimer'
 import { prefersReducedMotion, Splash } from './components/Splash'
 import { ToastProvider } from './components/Toast'
-import { Hoops } from './screens/Hoops'
-import { Log } from './screens/Log'
+import { Daily } from './screens/Daily'
 import { Progress } from './screens/Progress'
 import { Settings } from './screens/Settings'
+import { TestDay } from './screens/TestDay'
 import { Today } from './screens/Today'
+import { Week } from './screens/Week'
 
-type Tab = 'today' | 'log' | 'progress' | 'hoops'
+type Tab = 'today' | 'week' | 'progress' | 'daily'
 
 const TABS: { key: Tab; label: string; Icon: typeof TodayIcon }[] = [
   { key: 'today', label: 'Today', Icon: TodayIcon },
-  { key: 'log', label: 'Log', Icon: LogIcon },
+  { key: 'week', label: 'Week', Icon: WeekIcon },
   { key: 'progress', label: 'Progress', Icon: ProgressIcon },
-  { key: 'hoops', label: 'Hoops', Icon: HoopIcon },
+  { key: 'daily', label: 'Daily', Icon: DailyIcon },
 ]
+
+const NAME_KEY = 'hl-name'
 
 export default function App() {
   const settings = useSettings()
   const plan = usePlan()
+  const weeks = useWeeks()
   const [tab, setTab] = useState<Tab>('today')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [testDay, setTestDay] = useState(false)
+  const [pickWeek, setPickWeek] = useState<string | null>(null)
   const [splash, setSplash] = useState(() => !prefersReducedMotion())
   const appRef = useRef<HTMLDivElement>(null)
+  const name = settings?.appName ?? localStorage.getItem(NAME_KEY) ?? 'Hoops Lab'
 
   useEffect(() => {
     if (!settings) return
@@ -36,12 +43,17 @@ export default function App() {
     return watchSystemTheme(() => applyTheme(settings.appearance, settings.palette))
   }, [settings?.appearance, settings?.palette])
 
+  useEffect(() => {
+    document.title = name
+    localStorage.setItem(NAME_KEY, name)
+  }, [name])
+
   const changeTab = (t: Tab) => {
     setTab(t)
     window.scrollTo({ top: 0 })
   }
 
-  const ready = settings && plan
+  const ready = settings && plan && weeks
 
   return (
     <ToastProvider>
@@ -51,7 +63,10 @@ export default function App() {
             data-stagger
             className="sticky top-0 z-20 flex items-center justify-between border-b border-line bg-bg/95 px-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 backdrop-blur"
           >
-            <h1 className="text-2xl font-bold">{TABS.find((t) => t.key === tab)!.label}</h1>
+            <div>
+              <div className="text-xs font-semibold tracking-wide text-accent uppercase">{name}</div>
+              <h1 className="text-2xl leading-tight font-bold">{TABS.find((t) => t.key === tab)!.label}</h1>
+            </div>
             <button
               onClick={() => setSettingsOpen(true)}
               aria-label="Settings"
@@ -64,10 +79,22 @@ export default function App() {
           <main className="px-4 pt-4 pb-[calc(7rem+env(safe-area-inset-bottom))]">
             {ready && (
               <ErrorBoundary key={tab}>
-                {tab === 'today' && <Today settings={settings} plan={plan} goTo={changeTab} />}
-                {tab === 'log' && <Log settings={settings} />}
-                {tab === 'progress' && <Progress settings={settings} />}
-                {tab === 'hoops' && <Hoops />}
+                {tab === 'today' && (
+                  <Today
+                    settings={settings}
+                    plan={plan}
+                    weeks={weeks}
+                    goTo={changeTab}
+                    pickWeek={(monday) => {
+                      setPickWeek(monday)
+                      changeTab('week')
+                    }}
+                    openTestDay={() => setTestDay(true)}
+                  />
+                )}
+                {tab === 'week' && <Week settings={settings} plan={plan} weeks={weeks} pickFor={pickWeek} onPicked={() => setPickWeek(null)} />}
+                {tab === 'progress' && <Progress settings={settings} openTestDay={() => setTestDay(true)} />}
+                {tab === 'daily' && <Daily settings={settings} />}
               </ErrorBoundary>
             )}
           </main>
@@ -91,8 +118,9 @@ export default function App() {
           </nav>
         </div>
 
+        {ready && testDay && <TestDay settings={settings} onClose={() => setTestDay(false)} />}
         {ready && <Settings open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={settings} plan={plan} />}
-        {splash && <Splash appRef={appRef} onDone={() => setSplash(false)} />}
+        {splash && <Splash appRef={appRef} name={name} onDone={() => setSplash(false)} />}
       </RestTimerProvider>
     </ToastProvider>
   )

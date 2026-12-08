@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useRef, useState, type ReactNod
 interface ToastData {
   id: number
   message: string
-  undo?: () => void | Promise<void>
+  undo?: () => unknown
 }
 
 const ToastCtx = createContext<(message: string, undo?: ToastData['undo']) => void>(() => {})

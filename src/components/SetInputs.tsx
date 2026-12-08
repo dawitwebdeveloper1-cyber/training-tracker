@@ -6,23 +6,22 @@ export interface SetValues {
   weight: string
   reps: string
   seconds: string
-  height: string
-  count: string
+  length: string
 }
 
-export const emptyValues: SetValues = { weight: '', reps: '', seconds: '', height: '', count: '' }
+export const emptyValues: SetValues = { weight: '', reps: '', seconds: '', length: '' }
 
-export function valuesFromSet(set: LoggedSet, s: Settings): SetValues {
+export function valuesFromSet(set: LoggedSet | undefined, s: Settings): SetValues {
+  if (!set) return emptyValues
   return {
-    weight: set.weight != null ? fmt(weightOut(set.weight, s)) : '',
+    weight: set.weight != null ? fmt(weightOut(set.weight, s), 2) : '',
     reps: set.reps != null ? String(set.reps) : '',
     seconds: set.seconds != null ? fmt(set.seconds, 2) : '',
-    height: set.inches != null ? fmt(lengthOut(set.inches, s)) : '',
-    count: set.count != null ? String(set.count) : '',
+    length: set.inches != null ? fmt(lengthOut(set.inches, s), 2) : '',
   }
 }
 
-/** Turn typed values into canonical set fields, or null if something required is missing. */
+/** Typed values → canonical set fields, or null if something required is missing. */
 export function setFromValues(v: SetValues, metric: Metric, s: Settings): Omit<LoggedSet, 'id' | 'at'> | null {
   const pos = (x: number | undefined) => (x != null && x > 0 ? x : undefined)
   switch (metric) {
@@ -36,43 +35,49 @@ export function setFromValues(v: SetValues, metric: Metric, s: Settings): Omit<L
       const reps = pos(parseNum(v.reps))
       return reps ? { reps: Math.round(reps) } : null
     }
-    case 'time': {
+    case 'time':
+    case 'hold': {
       const seconds = pos(parseNum(v.seconds))
       return seconds ? { seconds } : null
     }
-    case 'height': {
-      const h = pos(parseNum(v.height))
-      return h ? { inches: lengthIn(h, s) } : null
-    }
-    case 'count': {
-      const count = pos(parseNum(v.count))
-      return count ? { count: Math.round(count) } : null
+    case 'height':
+    case 'distance': {
+      const l = pos(parseNum(v.length))
+      return l ? { inches: lengthIn(l, s) } : null
     }
     case 'check':
-      return null
+      return {}
   }
 }
 
-export function SetForm({ metric, values, onChange, settings }: { metric: Metric; values: SetValues; onChange: (v: SetValues) => void; settings: Settings }) {
-  const field = (key: keyof SetValues, label: string, suffix?: string) => (
-    <NumberInput label={label} suffix={suffix} value={values[key]} onChange={(e) => onChange({ ...values, [key]: e.target.value })} />
+export function SetInputs({ metric, values, onChange, settings }: { metric: Metric; values: SetValues; onChange: (v: SetValues) => void; settings: Settings }) {
+  const field = (key: keyof SetValues, label: string, suffix?: string, numeric = false) => (
+    <NumberInput
+      label={label}
+      suffix={suffix}
+      value={values[key]}
+      inputMode={numeric ? 'numeric' : 'decimal'}
+      onChange={(e) => onChange({ ...values, [key]: e.target.value })}
+    />
   )
   switch (metric) {
     case 'weightReps':
       return (
         <div className="flex gap-2">
           {field('weight', 'Weight', weightLabel(settings))}
-          {field('reps', 'Reps')}
+          {field('reps', 'Reps', undefined, true)}
         </div>
       )
     case 'reps':
-      return field('reps', 'Reps')
+      return field('reps', 'Reps', undefined, true)
     case 'time':
       return field('seconds', 'Time', 's')
+    case 'hold':
+      return field('seconds', 'Held for', 's')
     case 'height':
-      return field('height', 'Height', lengthLabel(settings))
-    case 'count':
-      return field('count', 'Count')
+      return field('length', 'Highest reach / touch', lengthLabel(settings))
+    case 'distance':
+      return field('length', 'Distance', lengthLabel(settings))
     case 'check':
       return null
   }

@@ -1,14 +1,15 @@
 import { useRef, useState } from 'react'
 import { db, updateSettings } from '../db'
-import type { DayKind, LiftKey, Metric, PlanBlock, PlanDay, Settings as SettingsT, TestKey } from '../types'
+import type { CourtStatus, LiftKey, Metric, Module, PlanDay, PlanExercise, Settings as SettingsT, TestKey, Weekday } from '../types'
 import { LIFTS, TESTS } from '../seed'
-import { JUMP_PHASES, jumpProgram, planMinutes, testOut, testUnitLabel } from '../lib/calc'
+import { formatMinutes, PHASES, programWeek, testOut, testUnitLabel, totalMinutes } from '../lib/calc'
 import { formatDate, mondayOf, toISO, todayISO, WEEK_ORDER, WEEKDAY_NAMES } from '../lib/date'
 import { exportBackup, parseBackup, restore, snapshot, type Backup } from '../lib/backup'
 import { PALETTES } from '../lib/theme'
-import { lengthIn, parseNum, weightIn } from '../lib/units'
+import { fmt, lengthIn, lengthLabel, lengthOut, parseNum, weightIn } from '../lib/units'
 import { uid } from '../lib/uid'
-import { ChevronIcon, MinusIcon, PlusIcon } from '../components/icons'
+import { MODULE_ORDER, MODULES, WEDNESDAY } from '../lib/week'
+import { ChevronIcon, PlusIcon } from '../components/icons'
 import { Sheet } from '../components/Sheet'
 import { useToast } from '../components/Toast'
 import { Button, Card, Label, NumberInput, Segmented, SectionTitle, TextInput } from '../components/ui'
@@ -25,38 +26,61 @@ export function Settings({ open, onClose, settings, plan }: Props) {
   const [editDay, setEditDay] = useState<PlanDay | null>(null)
   const [targetsOpen, setTargetsOpen] = useState(false)
   const [pendingImport, setPendingImport] = useState<Backup | null>(null)
+  const [name, setName] = useState(settings.appName)
   const fileRef = useRef<HTMLInputElement>(null)
-  const jump = jumpProgram(settings, todayISO())
-
-  const nudgeRest = (by: number) =>
-    db.settings
-      .where('id')
-      .equals('settings')
-      .modify((s) => {
-        s.restSeconds = Math.min(600, Math.max(15, s.restSeconds + by))
-      })
+  const p = programWeek(settings, todayISO())
 
   // Reads the stored value inside the transaction, so two quick taps (phase, then week) can't overwrite each other.
-  const setJump = (change: { phase?: number; weekInPhase?: number }) =>
+  const setProgram = (change: { phase?: number; weekInPhase?: number }) =>
     db.transaction('rw', db.settings, async () => {
       const stored = await db.settings.get('settings')
       if (!stored) return
       const today = todayISO()
-      const current = jumpProgram(stored, today)
+      const current = programWeek(stored, today)
       const phase = change.phase ?? current.phase
       const week = change.weekInPhase ?? current.weekInPhase
-      await db.settings.update('settings', { jumpWeek: phase * 4 + week, jumpAnchorMonday: mondayOf(today) })
+      await db.settings.update('settings', { programWeek: phase * 4 + week, programAnchorMonday: mondayOf(today) })
     })
+
+  const setDayFlag = (field: 'courtDays' | 'gymDays' | 'schoolDays', wd: Weekday, value: CourtStatus | boolean) =>
+    db.settings
+      .where('id')
+      .equals('settings')
+      .modify((s) => {
+        const list = [...(s[field] as (CourtStatus | boolean)[])]
+        list[wd] = value
+        ;(s[field] as (CourtStatus | boolean)[]) = list
+      })
+
+  const setNumber = (patch: (n: number) => Partial<SettingsT>, raw: string, min = 1) => {
+    const n = parseNum(raw)
+    if (n !== undefined && n >= min) void updateSettings(patch(Math.round(n)))
+  }
 
   return (
     <Sheet open={open} onClose={onClose} title="Settings">
       <div className="pb-4">
+        <SectionTitle>App name</SectionTitle>
+        <Card className="space-y-2">
+          <TextInput
+            aria-label="App name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => {
+              const v = name.trim() || 'Hoops Lab'
+              setName(v)
+              if (v !== settings.appName) void updateSettings({ appName: v })
+            }}
+          />
+          <p className="text-xs text-muted">Shown in the app and the opening. The home-screen label keeps the name it had when you added it.</p>
+        </Card>
+
         <SectionTitle>Units</SectionTitle>
         <Card className="space-y-3">
           <Segmented
             value={settings.weightUnit}
             options={[
-              { value: 'lbs', label: 'Pounds (lbs)' },
+              { value: 'lbs', label: 'Pounds (lb)' },
               { value: 'kg', label: 'Kilograms (kg)' },
             ]}
             onChange={(weightUnit) => updateSettings({ weightUnit })}
@@ -83,57 +107,121 @@ export function Settings({ open, onClose, settings, plan }: Props) {
             onChange={(appearance) => updateSettings({ appearance })}
           />
           <div className="grid grid-cols-4 gap-2">
-            {PALETTES.map((p) => (
+            {PALETTES.map((pal) => (
               <button
-                key={p.key}
-                onClick={() => updateSettings({ palette: p.key })}
-                className={`flex flex-col items-center gap-1 rounded-xl border-2 py-2 ${settings.palette === p.key ? 'border-ink' : 'border-transparent'}`}
-                aria-pressed={settings.palette === p.key}
+                key={pal.key}
+                onClick={() => updateSettings({ palette: pal.key })}
+                className={`flex flex-col items-center gap-1 rounded-xl border-2 py-2 ${settings.palette === pal.key ? 'border-ink' : 'border-transparent'}`}
+                aria-pressed={settings.palette === pal.key}
               >
-                <span className="h-8 w-8 rounded-full" style={{ background: p.swatch }} />
-                <span className="text-xs font-medium">{p.label}</span>
+                <span className="h-8 w-8 rounded-full" style={{ background: pal.swatch }} />
+                <span className="text-xs font-medium">{pal.label}</span>
               </button>
             ))}
           </div>
         </Card>
 
-        <SectionTitle>Training</SectionTitle>
+        <SectionTitle>12-week jump program</SectionTitle>
         <Card className="space-y-4">
           <div>
-            <Label>Jump program phase</Label>
+            <Label>Phase</Label>
             <Segmented
-              value={String(jump.phase)}
-              options={JUMP_PHASES.map((p, i) => ({ value: String(i), label: p }))}
-              onChange={(v) => setJump({ phase: Number(v) })}
+              value={String(p.phase)}
+              options={PHASES.map((ph, i) => ({ value: String(i), label: ph }))}
+              onChange={(v) => setProgram({ phase: Number(v) })}
             />
           </div>
           <div>
             <Label>Week in phase</Label>
             <Segmented
-              value={String(jump.weekInPhase)}
-              options={[1, 2, 3, 4].map((w) => ({ value: String(w), label: `Week ${w}` }))}
-              onChange={(v) => setJump({ weekInPhase: Number(v) })}
+              value={String(p.weekInPhase)}
+              options={[1, 2, 3, 4].map((w) => ({ value: String(w), label: w === 4 ? 'Wk 4 (deload)' : `Wk ${w}` }))}
+              onChange={(v) => setProgram({ weekInPhase: Number(v) })}
             />
-            <p className="mt-1 text-xs text-muted">Moves forward each Monday. After week 12 it starts again at Base.</p>
+            <p className="mt-1 text-xs text-muted">Now: week {p.week} of 12. Moves forward each Monday; after week 12 it starts again at Base.</p>
           </div>
-          <div className="flex items-center justify-between gap-3">
-            <span className="font-medium">Rest timer</span>
-            <div className="flex items-center gap-2">
-              <button aria-label="Shorter rest" className="grid h-11 w-11 place-items-center rounded-xl bg-surface-2" onClick={() => nudgeRest(-15)}>
-                <MinusIcon />
-              </button>
-              <span className="tabular w-16 text-center font-semibold">{settings.restSeconds}s</span>
-              <button aria-label="Longer rest" className="grid h-11 w-11 place-items-center rounded-xl bg-surface-2" onClick={() => nudgeRest(15)}>
-                <PlusIcon />
-              </button>
+        </Card>
+
+        <SectionTitle>Days</SectionTitle>
+        <Card className="space-y-1">
+          <div className="grid grid-cols-[3.5rem_1fr_3rem_3.5rem] items-center gap-2 pb-1 text-xs font-medium text-muted">
+            <span />
+            <span>Court</span>
+            <span className="text-center">Gym</span>
+            <span className="text-center">School</span>
+          </div>
+          {WEEK_ORDER.map((wd) => (
+            <div key={wd} className="grid grid-cols-[3.5rem_1fr_3rem_3.5rem] items-center gap-2">
+              <span className="text-sm font-semibold">{WEEKDAY_NAMES[wd].slice(0, 3)}</span>
+              {wd === WEDNESDAY ? (
+                <span className="col-span-2 text-sm text-muted">Always off</span>
+              ) : (
+                <>
+                  <Segmented
+                    value={settings.courtDays[wd]}
+                    options={[
+                      { value: 'yes', label: 'Yes' },
+                      { value: 'maybe', label: 'Maybe' },
+                      { value: 'no', label: 'No' },
+                    ]}
+                    onChange={(v) => setDayFlag('courtDays', wd, v)}
+                  />
+                  <input
+                    type="checkbox"
+                    aria-label={`${WEEKDAY_NAMES[wd]} gym day`}
+                    className="mx-auto h-6 w-6 accent-[var(--accent)]"
+                    checked={settings.gymDays[wd]}
+                    onChange={(e) => setDayFlag('gymDays', wd, e.target.checked)}
+                  />
+                </>
+              )}
+              <input
+                type="checkbox"
+                aria-label={`${WEEKDAY_NAMES[wd]} school day`}
+                className="mx-auto h-6 w-6 accent-[var(--accent)]"
+                checked={settings.schoolDays[wd]}
+                onChange={(e) => setDayFlag('schoolDays', wd, e.target.checked)}
+              />
             </div>
+          ))}
+          <p className="pt-2 text-xs text-muted">
+            Used when the week is rebuilt: court work only goes on court days (Maybe = only if nothing better), gym work only on gym days.
+          </p>
+          <div className="flex gap-2 pt-2">
+            <NumberInput
+              label="School day max"
+              suffix="min"
+              inputMode="numeric"
+              defaultValue={String(settings.schoolDayMaxMin)}
+              onBlur={(e) => setNumber((n) => ({ schoolDayMaxMin: n }), e.target.value, 15)}
+            />
+            <NumberInput
+              label="Weekend max"
+              suffix="min"
+              inputMode="numeric"
+              defaultValue={String(settings.weekendMaxMin)}
+              onBlur={(e) => setNumber((n) => ({ weekendMaxMin: n }), e.target.value, 15)}
+            />
           </div>
+        </Card>
+
+        <SectionTitle>Daily goals</SectionTitle>
+        <Card className="flex gap-2">
+          {(['pushups', 'pullups', 'situps'] as const).map((k) => (
+            <NumberInput
+              key={k}
+              label={{ pushups: 'Push-ups', pullups: 'Pull-ups', situps: 'Sit-ups' }[k]}
+              inputMode="numeric"
+              defaultValue={String(settings.dailyGoals[k])}
+              onBlur={(e) => setNumber((n) => ({ dailyGoals: { ...settings.dailyGoals, [k]: n } }), e.target.value)}
+            />
+          ))}
         </Card>
 
         <SectionTitle>Weekly plan</SectionTitle>
         <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-surface">
           {WEEK_ORDER.map((wd) => {
-            const d = plan.find((p) => p.weekday === wd)
+            const d = plan.find((x) => x.weekday === wd)
             if (!d) return null
             return (
               <button key={wd} onClick={() => setEditDay(d)} className="flex min-h-14 w-full items-center gap-3 px-4 py-2 text-left">
@@ -141,16 +229,16 @@ export function Settings({ open, onClose, settings, plan }: Props) {
                   <div className="text-sm text-muted">{WEEKDAY_NAMES[wd]}</div>
                   <div className="font-medium">{d.title}</div>
                 </div>
-                <span className="tabular text-sm text-muted">{d.kind === 'rest' ? 'Rest' : `${planMinutes(d)} min`}</span>
+                <span className="tabular text-sm text-muted">{d.exercises.length ? `~${formatMinutes(totalMinutes(d.exercises))}` : 'Rest'}</span>
                 <ChevronIcon className="text-muted" />
               </button>
             )
           })}
         </div>
 
-        <SectionTitle>Elite targets</SectionTitle>
+        <SectionTitle>Test goals</SectionTitle>
         <button onClick={() => setTargetsOpen(true)} className="flex min-h-14 w-full items-center rounded-2xl border border-line bg-surface px-4 text-left">
-          <span className="flex-1 font-medium">Edit test targets</span>
+          <span className="flex-1 font-medium">Edit your goal for each test</span>
           <ChevronIcon className="text-muted" />
         </button>
 
@@ -191,15 +279,15 @@ export function Settings({ open, onClose, settings, plan }: Props) {
             }}
           />
         </Card>
-        <p className="mt-6 text-center text-xs text-muted">Works offline. No account, nothing leaves this device.</p>
+        <p className="mt-6 text-center text-xs text-muted">Works offline. No account, no ads, nothing leaves this phone.</p>
       </div>
 
       <Sheet open={pendingImport !== null} onClose={() => setPendingImport(null)} title="Restore this backup?">
         {pendingImport && (
           <div className="space-y-4 pb-2">
             <p className="text-muted">
-              Backup from {new Date(pendingImport.exportedAt).toLocaleString()}: {pendingImport.sessions.length} sessions, {pendingImport.hoops.length} hoops
-              sessions, {pendingImport.tests.length} test results. It replaces what's on this phone now. You can undo right after.
+              Backup from {new Date(pendingImport.exportedAt).toLocaleString()}: {pendingImport.sessions.length} sessions, {pendingImport.tests.length} test
+              results, {pendingImport.daily.length} days of daily reps. It replaces what's on this phone now. You can undo right after.
             </p>
             <div className="flex gap-2">
               <Button variant="soft" className="flex-1" onClick={() => setPendingImport(null)}>
@@ -233,122 +321,204 @@ export function Settings({ open, onClose, settings, plan }: Props) {
 }
 
 const METRICS: { value: Metric; label: string }[] = [
-  { value: 'check', label: 'Tick off' },
   { value: 'weightReps', label: 'Weight × reps' },
   { value: 'reps', label: 'Reps' },
-  { value: 'time', label: 'Time (s)' },
-  { value: 'height', label: 'Height' },
-  { value: 'count', label: 'Count' },
+  { value: 'time', label: 'Time (lower is better)' },
+  { value: 'hold', label: 'Hold time' },
+  { value: 'height', label: 'Height / reach' },
+  { value: 'distance', label: 'Distance' },
+  { value: 'check', label: 'Tick off' },
 ]
+
+const selectCls = 'h-12 w-full rounded-xl border border-line bg-surface px-2 text-ink'
 
 function PlanDayEditor({ day, onClose }: { day: PlanDay; onClose: () => void }) {
   const toast = useToast()
   const [open, setOpen] = useState(true)
   const [d, setD] = useState<PlanDay>(() => structuredClone(day))
+  const [moveTo, setMoveTo] = useState<Record<string, Weekday>>({})
   const close = () => {
     setOpen(false)
     setTimeout(onClose, 260)
   }
-  const setBlock = (i: number, patch: Partial<PlanBlock>) => setD({ ...d, blocks: d.blocks.map((b, j) => (j === i ? { ...b, ...patch } : b)) })
-  const move = (i: number, by: number) => {
-    const blocks = [...d.blocks]
-    const [b] = blocks.splice(i, 1)
-    blocks.splice(i + by, 0, b)
-    setD({ ...d, blocks })
+  const set = (i: number, patch: Partial<PlanExercise>) => setD((x) => ({ ...x, exercises: x.exercises.map((e, j) => (j === i ? { ...e, ...patch } : e)) }))
+  const int = (v: string) => Math.max(0, parseInt(v || '0', 10) || 0)
+  const move = (i: number, by: number) =>
+    setD((x) => {
+      const list = [...x.exercises]
+      const [e] = list.splice(i, 1)
+      list.splice(i + by, 0, e)
+      return { ...x, exercises: list }
+    })
+  const remove = (i: number) => {
+    const removed = d.exercises[i]
+    setD((x) => ({ ...x, exercises: x.exercises.filter((_, j) => j !== i) }))
+    toast(`Removed ${removed.name || 'exercise'}`, () => setD((x) => ({ ...x, exercises: [...x.exercises.slice(0, i), removed, ...x.exercises.slice(i)] })))
   }
-  const removeBlock = (i: number) => {
-    const removed = d.blocks[i]
-    setD((x) => ({ ...x, blocks: x.blocks.filter((_, j) => j !== i) }))
-    toast(`Removed ${removed.name || 'block'}`, () => setD((x) => ({ ...x, blocks: [...x.blocks.slice(0, i), removed, ...x.blocks.slice(i)] })))
+
+  const save = async () => {
+    if (d.exercises.some((e) => !e.name.trim())) return toast('Give every exercise a name')
+    const moving = d.exercises.filter((e) => moveTo[e.id] !== undefined && moveTo[e.id] !== d.weekday)
+    const staying = d.exercises.filter((e) => !moving.includes(e))
+    await db.transaction('rw', db.plan, async () => {
+      await db.plan.put({ ...d, title: d.title.trim() || WEEKDAY_NAMES[d.weekday], exercises: staying })
+      for (const e of moving) {
+        const target = await db.plan.get(moveTo[e.id])
+        if (target) await db.plan.put({ ...target, exercises: [...target.exercises, e] })
+      }
+    })
+    close()
+    toast(moving.length ? `Saved. ${moving.length} moved to another day.` : 'Plan saved. Sessions already logged keep their old exercises.')
   }
 
   return (
     <Sheet open={open} onClose={close} title={WEEKDAY_NAMES[day.weekday]}>
       <div className="space-y-3 pb-2">
         <TextInput label="Title" value={d.title} onChange={(e) => setD({ ...d, title: e.target.value })} />
-        <Segmented<DayKind>
-          value={d.kind}
-          options={[
-            { value: 'gym', label: 'Gym' },
-            { value: 'court', label: 'Court' },
-            { value: 'rest', label: 'Rest' },
-          ]}
-          onChange={(kind) => setD({ ...d, kind })}
-        />
-        {d.blocks.map((b, i) => (
-          <Card key={b.id} className="space-y-2">
-            <TextInput label="Exercise or block" value={b.name} onChange={(e) => setBlock(i, { name: e.target.value })} />
-            <TextInput label="Details" value={b.detail} placeholder="e.g. 4 × 5" onChange={(e) => setBlock(i, { detail: e.target.value })} />
-            <div className="flex gap-2">
-              <NumberInput
-                label="Minutes"
-                suffix="min"
-                inputMode="numeric"
-                value={String(b.minutes)}
-                onChange={(e) => setBlock(i, { minutes: Math.max(0, parseInt(e.target.value || '0', 10) || 0) })}
+        {d.exercises.map((e, i) => {
+          const fixed = e.minutes != null
+          return (
+            <Card key={e.id} className="space-y-2">
+              <TextInput label="Exercise" value={e.name} onChange={(ev) => set(i, { name: ev.target.value })} />
+              <Segmented
+                value={fixed ? 'time' : 'sets'}
+                options={[
+                  { value: 'sets', label: 'Sets × reps' },
+                  { value: 'time', label: 'Fixed minutes' },
+                ]}
+                onChange={(v) =>
+                  set(
+                    i,
+                    v === 'time' ? { minutes: 10, sets: 0, metric: 'check' } : { minutes: undefined, sets: 3, reps: '10', metric: 'weightReps', restSec: 75 },
+                  )
+                }
               />
-              <label className="block flex-1">
-                <Label>Log as</Label>
-                <select
-                  value={b.metric}
-                  onChange={(e) => setBlock(i, { metric: e.target.value as Metric })}
-                  className="h-12 w-full rounded-xl border border-line bg-surface px-2 text-ink"
-                >
-                  {METRICS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            {b.metric === 'weightReps' && (
-              <label className="block">
-                <Label>Counts toward lift chart</Label>
-                <select
-                  value={b.liftKey ?? ''}
-                  onChange={(e) => setBlock(i, { liftKey: (e.target.value || undefined) as LiftKey | undefined })}
-                  className="h-12 w-full rounded-xl border border-line bg-surface px-2 text-ink"
-                >
-                  <option value="">None</option>
-                  {LIFTS.map((l) => (
-                    <option key={l.key} value={l.key}>
-                      {l.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            <div className="flex gap-2">
-              <Button variant="soft" className="flex-1" disabled={i === 0} onClick={() => move(i, -1)}>
-                Up
-              </Button>
-              <Button variant="soft" className="flex-1" disabled={i === d.blocks.length - 1} onClick={() => move(i, 1)}>
-                Down
-              </Button>
-              <Button variant="danger" className="flex-1" onClick={() => removeBlock(i)}>
-                Remove
-              </Button>
-            </div>
-          </Card>
-        ))}
+              {fixed ? (
+                <NumberInput
+                  label="Minutes"
+                  suffix="min"
+                  inputMode="numeric"
+                  value={String(e.minutes)}
+                  onChange={(ev) => set(i, { minutes: int(ev.target.value) })}
+                />
+              ) : (
+                <>
+                  <div className="flex gap-2">
+                    <NumberInput label="Sets" inputMode="numeric" value={String(e.sets)} onChange={(ev) => set(i, { sets: int(ev.target.value) })} />
+                    <TextInput label="Reps" value={e.reps} className="min-w-0 flex-1" onChange={(ev) => set(i, { reps: ev.target.value })} />
+                    <NumberInput
+                      label="Rest"
+                      suffix="s"
+                      inputMode="numeric"
+                      value={String(e.restSec)}
+                      onChange={(ev) => set(i, { restSec: int(ev.target.value) })}
+                    />
+                  </div>
+                  <label className="block">
+                    <Label>Log as</Label>
+                    <select value={e.metric} onChange={(ev) => set(i, { metric: ev.target.value as Metric })} className={selectCls}>
+                      {METRICS.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {e.metric === 'weightReps' && (
+                    <label className="block">
+                      <Label>Main lift (charts and 1RM)</Label>
+                      <select
+                        value={e.liftKey ?? ''}
+                        onChange={(ev) => set(i, { liftKey: (ev.target.value || undefined) as LiftKey | undefined })}
+                        className={selectCls}
+                      >
+                        <option value="">No, accessory</option>
+                        {LIFTS.map((l) => (
+                          <option key={l.key} value={l.key}>
+                            {l.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
+              <div className="flex gap-2">
+                <label className="block flex-1">
+                  <Label>Part of the week</Label>
+                  <select value={e.module} onChange={(ev) => set(i, { module: ev.target.value as Module })} className={selectCls}>
+                    {MODULE_ORDER.map((m) => (
+                      <option key={m} value={m}>
+                        {MODULES[m].label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block flex-1">
+                  <Label>Day</Label>
+                  <select
+                    value={moveTo[e.id] ?? d.weekday}
+                    onChange={(ev) => setMoveTo({ ...moveTo, [e.id]: Number(ev.target.value) as Weekday })}
+                    className={selectCls}
+                  >
+                    {WEEK_ORDER.map((wd) => (
+                      <option key={wd} value={wd}>
+                        {WEEKDAY_NAMES[wd]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {!fixed && (
+                <label className="flex min-h-11 items-center justify-between">
+                  <span className="text-sm font-medium">Leg lift ("leave ~2 reps in the tank")</span>
+                  <input
+                    type="checkbox"
+                    className="h-6 w-6 accent-[var(--accent)]"
+                    checked={!!e.legLift}
+                    onChange={(ev) => set(i, { legLift: ev.target.checked || undefined })}
+                  />
+                </label>
+              )}
+              <div className="flex gap-2">
+                <Button variant="soft" className="flex-1" disabled={i === 0} onClick={() => move(i, -1)}>
+                  Up
+                </Button>
+                <Button variant="soft" className="flex-1" disabled={i === d.exercises.length - 1} onClick={() => move(i, 1)}>
+                  Down
+                </Button>
+                <Button variant="danger" className="flex-1" onClick={() => remove(i)}>
+                  Remove
+                </Button>
+              </div>
+            </Card>
+          )
+        })}
         <Button
           variant="soft"
           className="w-full"
-          onClick={() => setD({ ...d, blocks: [...d.blocks, { id: uid(), name: '', detail: '', minutes: 10, metric: 'check' }] })}
+          onClick={() =>
+            setD({
+              ...d,
+              exercises: [
+                ...d.exercises,
+                {
+                  id: uid(),
+                  name: '',
+                  sets: 3,
+                  reps: '10',
+                  metric: 'weightReps',
+                  restSec: 75,
+                  module: d.exercises[d.exercises.length - 1]?.module ?? 'lightUpper',
+                },
+              ],
+            })
+          }
         >
-          <PlusIcon /> Add block
+          <PlusIcon /> Add exercise
         </Button>
-        <p className="text-center text-sm text-muted">Total {planMinutes(d)} min</p>
-        <Button
-          className="w-full"
-          onClick={async () => {
-            if (d.blocks.some((b) => !b.name.trim())) return toast('Give every block a name')
-            await db.plan.put({ ...d, title: d.title.trim() || WEEKDAY_NAMES[d.weekday] })
-            close()
-            toast('Plan saved. Sessions already logged keep their old blocks.')
-          }}
-        >
+        <p className="text-center text-sm text-muted">Estimated ~{formatMinutes(totalMinutes(d.exercises))}</p>
+        <Button className="w-full" onClick={save}>
           Save {WEEKDAY_NAMES[day.weekday]}
         </Button>
       </div>
@@ -366,14 +536,15 @@ function TargetsEditor({ settings, onClose }: { settings: SettingsT; onClose: ()
         string
       >,
   )
+  const [reach, setReach] = useState(settings.standingReach != null ? fmt(lengthOut(settings.standingReach, settings), 2) : '')
   const close = () => {
     setOpen(false)
     setTimeout(onClose, 260)
   }
   return (
-    <Sheet open={open} onClose={close} title="Elite targets">
+    <Sheet open={open} onClose={close} title="Test goals">
       <div className="space-y-3 pb-2">
-        <p className="text-sm text-muted">Leave a target blank to just track the number.</p>
+        <p className="text-sm text-muted">Type your own goal for each test. Leave one blank to just track it.</p>
         {TESTS.map((t) => (
           <NumberInput
             key={t.key}
@@ -383,21 +554,23 @@ function TargetsEditor({ settings, onClose }: { settings: SettingsT; onClose: ()
             onChange={(e) => setValues({ ...values, [t.key]: e.target.value })}
           />
         ))}
+        <NumberInput label="Standing reach (for approach vertical)" suffix={lengthLabel(settings)} value={reach} onChange={(e) => setReach(e.target.value)} />
         <Button
           className="w-full"
           onClick={async () => {
             const targets = { ...settings.targets }
             for (const t of TESTS) {
               const n = parseNum(values[t.key])
-              if (n !== undefined && n <= 0) return toast(`${t.label} target must be more than 0`)
+              if (n !== undefined && n <= 0) return toast(`${t.label} goal must be more than 0`)
               targets[t.key] = n === undefined ? null : t.unit === 'length' ? lengthIn(n, settings) : t.unit === 'weight' ? weightIn(n, settings) : n
             }
-            await updateSettings({ targets })
+            const r = parseNum(reach)
+            await updateSettings({ targets, standingReach: r && r > 0 ? lengthIn(r, settings) : null })
             close()
-            toast('Targets saved')
+            toast('Goals saved')
           }}
         >
-          Save targets
+          Save goals
         </Button>
       </div>
     </Sheet>

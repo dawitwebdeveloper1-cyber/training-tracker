@@ -1,28 +1,50 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 
-// Timeline (ms) for the opening, per the spec.
-const LOGO_IN = 450
-const SEAMS_START = 200
-const SEAM_DURATION = 420
-const SEAM_GAP = 70
-const TURN_START = 650
-const TURN_DURATION = 750
-const REVEAL_START = 1450
-const REVEAL_DURATION = 700
-const STAGGER_START = 1700
-const STAGGER_GAP = 45
-const STAGGER_DURATION = 380
-const STAGGER_MAX = 14 // later parts share the last slot so the intro never drags on
+// About 2 seconds, then straight into the home screen. Smooth ease-in-out only: no bounce, no spring.
+const LOGO_IN = 400
+const SEAMS_START = 150
+const SEAM_DURATION = 380
+const SEAM_GAP = 60
+const TURN_START = 520
+const TURN_DURATION = 650
+const NAME_START = 450
+const NAME_DURATION = 400
+const REVEAL_START = 1250
+const REVEAL_DURATION = 650
+const STAGGER_START = 1500
+const STAGGER_GAP = 40
+const STAGGER_DURATION = 340
+const STAGGER_MAX = 10 // later parts share the last slot so the intro never drags on
 
-const CENTER_Y = 0.46
+const CENTER_Y = 0.44
 
 export const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
+/** The flat basketball logo. Seams are drawn as paths so the opening can draw them in. */
+export function BallLogo({ size = 96, seamsHidden = false }: { size?: number; seamsHidden?: boolean }) {
+  return (
+    <svg viewBox="0 0 100 100" width={size} height={size} style={{ display: 'block' }} aria-hidden="true">
+      <defs>
+        <clipPath id="ball-clip">
+          <circle cx="50" cy="50" r="46" />
+        </clipPath>
+      </defs>
+      <circle cx="50" cy="50" r="46" fill="#e2632b" />
+      <g clipPath="url(#ball-clip)" fill="none" stroke="#1d1410" strokeWidth="4" strokeLinecap="round">
+        {['M50 3v94', 'M3 50h94', 'M18 13c13 10 20 23 20 37s-7 27-20 37', 'M82 13c-13 10-20 23-20 37s7 27 20 37'].map((d) => (
+          <path key={d} data-seam d={d} pathLength={1} strokeDasharray={seamsHidden ? '1 2' : undefined} strokeDashoffset={seamsHidden ? '1.01' : undefined} />
+        ))}
+      </g>
+    </svg>
+  )
+}
+
 /** Opening animation. Plays over the app, reveals it with a growing circle, then removes itself. */
-export function Splash({ appRef, onDone }: { appRef: RefObject<HTMLDivElement | null>; onDone: () => void }) {
+export function Splash({ appRef, name, onDone }: { appRef: RefObject<HTMLDivElement | null>; name: string; onDone: () => void }) {
   const exitRef = useRef<HTMLDivElement>(null)
   const introRef = useRef<HTMLDivElement>(null)
-  const ballRef = useRef<SVGSVGElement>(null)
+  const ballRef = useRef<HTMLDivElement>(null)
+  const nameRef = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
     const app = appRef.current
@@ -40,53 +62,43 @@ export function Splash({ appRef, onDone }: { appRef: RefObject<HTMLDivElement | 
 
     const anims: Animation[] = []
     const timers: number[] = []
+    const opts = (duration: number, delay = 0, easing = 'ease-in-out'): KeyframeAnimationOptions => ({ duration, delay, easing, fill: 'both' })
 
     anims.push(
       introRef.current!.animate(
         [
-          { transform: 'scale(0.6)', opacity: 0 },
+          { transform: 'scale(0.7)', opacity: 0 },
           { transform: 'scale(1)', opacity: 1 },
         ],
-        { duration: LOGO_IN, easing: 'ease-out', fill: 'both' },
+        opts(LOGO_IN, 0, 'ease-out'),
       ),
     )
     ballRef.current!.querySelectorAll('[data-seam]').forEach((seam, i) =>
-      anims.push(
-        // Start just past 1 so no round-cap dot shows before the line draws.
-        seam.animate([{ strokeDashoffset: 1.01 }, { strokeDashoffset: 0 }], {
-          duration: SEAM_DURATION,
-          delay: SEAMS_START + i * SEAM_GAP,
-          easing: 'ease-in-out',
-          fill: 'both',
-        }),
-      ),
+      // Start just past 1 so no round-cap dot shows before the line draws.
+      anims.push(seam.animate([{ strokeDashoffset: 1.01 }, { strokeDashoffset: 0 }], opts(SEAM_DURATION, SEAMS_START + i * SEAM_GAP))),
     )
+    anims.push(ballRef.current!.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(180deg)' }], opts(TURN_DURATION, TURN_START)))
     anims.push(
-      ballRef.current!.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], {
-        duration: TURN_DURATION,
-        delay: TURN_START,
-        easing: 'ease-in-out',
-        fill: 'both',
-      }),
+      nameRef.current!.animate(
+        [
+          { opacity: 0, transform: 'translateY(8px)' },
+          { opacity: 1, transform: 'translateY(0)' },
+        ],
+        opts(NAME_DURATION, NAME_START, 'ease-out'),
+      ),
     )
     anims.push(
       exitRef.current!.animate(
         [
           { transform: 'scale(1)', opacity: 1 },
-          { transform: 'scale(1.5)', opacity: 0 },
+          { transform: 'scale(1.35)', opacity: 0 },
         ],
-        { duration: REVEAL_DURATION, delay: REVEAL_START, easing: 'ease-in-out', fill: 'both' },
+        opts(REVEAL_DURATION, REVEAL_START),
       ),
     )
-    const reveal = app.animate([{ clipPath: `circle(0px ${at})` }, { clipPath: `circle(${cover}px ${at})` }], {
-      duration: REVEAL_DURATION,
-      delay: REVEAL_START,
-      easing: 'ease-in-out',
-      fill: 'both',
-    })
+    const reveal = app.animate([{ clipPath: `circle(0px ${at})` }, { clipPath: `circle(${cover}px ${at})` }], opts(REVEAL_DURATION, REVEAL_START))
     anims.push(reveal)
 
-    let staggerEnd = STAGGER_START
     timers.push(
       window.setTimeout(() => {
         const parts = Array.from(app.querySelectorAll<HTMLElement>('[data-stagger]'))
@@ -94,14 +106,13 @@ export function Splash({ appRef, onDone }: { appRef: RefObject<HTMLDivElement | 
         parts.forEach((el, i) => {
           el.animate(
             [
-              { opacity: 0, transform: 'translateY(10px)' },
+              { opacity: 0, transform: 'translateY(8px)' },
               { opacity: 1, transform: 'translateY(0)' },
             ],
             { duration: STAGGER_DURATION, delay: Math.min(i, STAGGER_MAX) * STAGGER_GAP, easing: 'cubic-bezier(0.2, 0, 0, 1)', fill: 'backwards' },
           )
         })
-        staggerEnd = Math.min(parts.length, STAGGER_MAX) * STAGGER_GAP + STAGGER_DURATION
-        timers.push(window.setTimeout(finish, staggerEnd))
+        timers.push(window.setTimeout(finish, Math.min(parts.length, STAGGER_MAX) * STAGGER_GAP + STAGGER_DURATION))
       }, STAGGER_START),
     )
 
@@ -127,25 +138,18 @@ export function Splash({ appRef, onDone }: { appRef: RefObject<HTMLDivElement | 
     <>
       <div className="fixed inset-0 z-60 bg-bg" aria-hidden="true" />
       <div
-        className="pointer-events-none fixed z-62"
-        style={{ left: '50%', top: `${CENTER_Y * 100}%`, width: 108, height: 108, transform: 'translate(-50%, -50%)' }}
+        className="pointer-events-none fixed z-62 flex flex-col items-center"
+        style={{ left: '50%', top: `${CENTER_Y * 100}%`, transform: 'translate(-50%, -48px)' }}
         aria-hidden="true"
       >
-        <div ref={exitRef} className="h-full w-full">
-          <div ref={introRef} className="h-full w-full" style={{ opacity: 0 }}>
-            <svg ref={ballRef} viewBox="0 0 100 100" width="108" height="108" style={{ display: 'block' }}>
-              <defs>
-                <clipPath id="cl">
-                  <circle cx="50" cy="50" r="46" />
-                </clipPath>
-              </defs>
-              <circle cx="50" cy="50" r="46" fill="#e2632b" />
-              <g clipPath="url(#cl)" fill="none" stroke="#1d1410" strokeWidth="3.6" strokeLinecap="round">
-                {['M50 3v94', 'M3 50h94', 'M16 15c12 9 19 22 19 35s-7 26-19 35', 'M84 15c-12 9-19 22-19 35s7 26 19 35'].map((d) => (
-                  <path key={d} data-seam d={d} pathLength={1} strokeDasharray="1 2" strokeDashoffset="1.01" />
-                ))}
-              </g>
-            </svg>
+        <div ref={exitRef} className="flex flex-col items-center">
+          <div ref={introRef} style={{ opacity: 0 }}>
+            <div ref={ballRef}>
+              <BallLogo size={96} seamsHidden />
+            </div>
+          </div>
+          <div ref={nameRef} className="mt-4 text-2xl font-bold tracking-tight whitespace-nowrap text-ink" style={{ opacity: 0 }}>
+            {name}
           </div>
         </div>
       </div>

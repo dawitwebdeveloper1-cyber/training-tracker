@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, updateSettings } from '../db'
-import type { PlanDay, Session, Settings, Weekday } from '../types'
-import { jumpProgram, planMinutes, streak, testDue, weekSummary } from '../lib/calc'
-import { daysBetween, formatClock, formatDate, mondayOf, todayISO, WEEK_ORDER, WEEKDAY_NAMES, weekdayOf } from '../lib/date'
-import { elapsedOf, sessionFromPlan, updateSession } from '../lib/sessions'
+import type { Session, Settings, WeekPlan, PlanDay } from '../types'
+import { dayLimit, formatMinutes, minutesHow, programWeek, retestDue, totalMinutes } from '../lib/calc'
+import { daysBetween, formatDate, mondayOf, todayISO, WEEKDAY_NAMES, weekdayOf } from '../lib/date'
+import { sessionFromPlan, updateSession } from '../lib/sessions'
 import { exportBackup } from '../lib/backup'
-import { BlockCard } from '../components/BlockCard'
-import { FlameIcon, PauseIcon, PlayIcon } from '../components/icons'
-import { Ring } from '../components/Ring'
+import { decideSwap, makeSwapRound } from '../lib/rotation'
+import { cantGoDay, checkInWeek, dayIndex, isRestDay, weekDays } from '../lib/week'
+import { ExerciseCard } from '../components/ExerciseCard'
 import { Sheet } from '../components/Sheet'
 import { ShowHow } from '../components/ShowHow'
 import { useToast } from '../components/Toast'
@@ -17,58 +17,65 @@ import { Button, Card, NumberInput, OptionalNote } from '../components/ui'
 interface Props {
   settings: Settings
   plan: PlanDay[]
-  goTo: (tab: 'progress' | 'hoops') => void
+  weeks: WeekPlan[]
+  goTo: (tab: 'week' | 'daily') => void
+  pickWeek: (monday: string) => void
+  openTestDay: () => void
 }
 
 const WEEK_MS = 7 * 86_400_000
 
-export function Today({ settings, plan, goTo }: Props) {
+export function Today({ settings, plan, weeks, goTo, pickWeek, openTestDay }: Props) {
   const today = todayISO()
   const toast = useToast()
   const sessions = useLiveQuery(() => db.sessions.toArray(), [])
-  const hoops = useLiveQuery(() => db.hoops.toArray(), [])
   const tests = useLiveQuery(() => db.tests.toArray(), [])
-  const [pickedDay, setPickedDay] = useState<Weekday | null>(null)
-  const [switching, setSwitching] = useState(false)
   const [finishing, setFinishing] = useState(false)
   const creating = useRef<Promise<number> | null>(null)
   const session = sessions?.find((s) => s.date === today)
 
-  // Once the session exists (or was deleted from Log), forget the pending create.
+  // Once the session exists (or was deleted), forget the pending create.
   useEffect(() => {
     creating.current = null
   }, [session?.id])
 
-  if (!sessions || !hoops || !tests) return null
+  // Every 4 weeks: make this phase's swap suggestions once.
+  useEffect(() => {
+    const round = makeSwapRound(plan, settings, today)
+    if (round) void updateSettings({ swaps: round })
+  }, [plan, settings, today])
 
-  const planDay = plan.find((d) => d.weekday === (pickedDay ?? weekdayOf(today)))
-  const shown: Session | null = session ?? (planDay ? sessionFromPlan(planDay, today) : null)
-  const untouched = !session || session.blocks.every((b) => !b.done && b.sets.length === 0)
+  if (!sessions || !tests) return null
+
+  const p = programWeek(settings, today)
+  const monday = mondayOf(today)
+  const day = weekDays(monday, plan, weeks)[dayIndex(weekdayOf(today))]
+  const off = !!day.off && !session
+  const rest = isRestDay(day) && !session
+  const shown: Session | null = off || rest ? null : (session ?? sessionFromPlan(day, today, settings))
+  // The jump program is already applied: sessionFromPlan does it once, when the day's session is made.
+  const exercises = shown?.exercises ?? []
+  const est = totalMinutes(exercises)
+  const limit = dayLimit(weekdayOf(today), settings)
+  const untouched = !session || session.exercises.every((e) => !e.done && e.logs.length === 0)
 
   const ensureSession = async (): Promise<number> => {
     if (session?.id) return session.id
     // Guard against two quick taps creating two sessions.
-    creating.current ??= db.sessions.add(sessionFromPlan(planDay!, today)) as Promise<number>
+    creating.current ??= db.sessions.add(sessionFromPlan(day, today, settings)) as Promise<number>
     return creating.current
   }
 
-  const switchTo = async (wd: Weekday) => {
-    setSwitching(false)
-    const day = plan.find((d) => d.weekday === wd)!
-    if (session?.id) {
-      const fresh = sessionFromPlan(day, today)
-      await updateSession(session.id, (s) => {
-        Object.assign(s, { title: fresh.title, kind: fresh.kind, plannedMinutes: fresh.plannedMinutes, blocks: fresh.blocks })
-      })
-    } else setPickedDay(wd)
+  const cantGo = async () => {
+    const { result, undo } = await cantGoDay(today, plan, settings)
+    if (session?.id && untouched) await db.sessions.delete(session.id)
+    const n = result.moves.length
+    toast(`Today off. ${n} part${n === 1 ? '' : 's'} moved${result.dropped.length ? `, ${result.dropped.length} dropped (see Week)` : ''}.`, undo)
   }
 
-  const week = weekSummary(mondayOf(today), plan, sessions, hoops)
-  const run = streak(plan, sessions, today)
-  const jump = jumpProgram(settings, today)
-  const due = testDue(tests, today)
-  // Gentle weekly nudge: only once there's at least a week of data.
-  const firstDate = [...sessions, ...hoops, ...tests].reduce<string | null>((a, x) => (!a || x.date < a ? x.date : a), null)
+  const checkIn = checkInWeek(new Date(), weeks)
+  const swaps = settings.swaps?.phaseStart === p.phaseStart ? settings.swaps.items.map((x, i) => ({ ...x, i })).filter((x) => x.status === 'pending') : []
+  const firstDate = [...sessions, ...tests].reduce<string | null>((a, x) => (!a || x.date < a ? x.date : a), null)
   const backupDue =
     firstDate !== null &&
     daysBetween(firstDate, today) >= 7 &&
@@ -77,26 +84,68 @@ export function Today({ settings, plan, goTo }: Props) {
 
   return (
     <div className="space-y-3">
-      {due.due && (
-        <button
-          data-stagger
-          onClick={() => goTo('progress')}
-          className="flex min-h-14 w-full items-center gap-3 rounded-2xl bg-accent-soft px-4 py-3 text-left"
-        >
-          <span className="flex-1">
-            <span className="block font-semibold">Test day</span>
-            <span className="text-sm text-muted">
-              {due.days === null ? 'Log your first athletic tests to set a baseline.' : `It's been ${due.days} days since your last tests.`}
-            </span>
-          </span>
-          <span className="text-sm font-semibold text-accent">Log tests</span>
+      <button data-stagger onClick={() => goTo('week')} className="flex w-full items-center justify-between rounded-2xl bg-ink px-4 py-3 text-left text-bg">
+        <span className="text-lg font-bold">
+          Week {p.week} of 12 – {p.phaseName}
+        </span>
+        {p.deload && <span className="rounded-lg bg-accent px-2 py-1 text-xs font-bold text-accent-ink">Deload</span>}
+      </button>
+
+      {tests.length === 0 && (
+        <button data-stagger onClick={openTestDay} className="w-full rounded-xl border border-dashed border-line px-3 py-2 text-left text-sm text-muted">
+          Baseline not tested yet. <span className="font-semibold text-accent">Start Test Day</span>
         </button>
       )}
-
+      {retestDue(settings, today, tests) && (
+        <button data-stagger onClick={openTestDay} className="flex w-full items-center gap-3 rounded-2xl bg-accent-soft px-4 py-3 text-left">
+          <span className="flex-1 text-sm">
+            <span className="block font-semibold">Retest before the deload</span>
+            <span className="text-muted">End of the {p.phaseName} phase. Test now to see what it did.</span>
+          </span>
+          <span className="text-sm font-semibold text-accent">Test Day</span>
+        </button>
+      )}
+      {checkIn && (
+        <div data-stagger className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+          <span className="flex-1 text-sm">
+            <span className="font-semibold">Which days can you go {checkIn > monday ? 'next week' : 'this week'}?</span>
+          </span>
+          <button className="min-h-10 rounded-lg bg-surface-2 px-3 text-sm font-semibold" onClick={() => pickWeek(checkIn)}>
+            Pick days
+          </button>
+        </div>
+      )}
+      {swaps.length > 0 && (
+        <Card data-stagger>
+          <div className="font-semibold">Accessory swaps</div>
+          <p className="text-sm text-muted">New phase, fresh accessories. Main lifts stay the same.</p>
+          <ul className="mt-2 space-y-2">
+            {swaps.map((x) => (
+              <li key={x.i} className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 text-sm">
+                  {x.from} → <span className="font-semibold">{x.to}</span>
+                </span>
+                <button className="min-h-10 rounded-lg px-3 text-sm text-muted" onClick={() => decideSwap(x.i, false)}>
+                  Skip
+                </button>
+                <button
+                  className="min-h-10 rounded-lg bg-accent px-3 text-sm font-semibold text-accent-ink"
+                  onClick={async () => {
+                    await decideSwap(x.i, true)
+                    toast(`${x.from} is now ${x.to} in your plan`)
+                  }}
+                >
+                  Approve
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
       {backupDue && (
         <div data-stagger className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
           <span className="flex-1 text-sm">
-            <span className="font-semibold">Weekly backup.</span> <span className="text-muted">Save a copy of your data to Files.</span>
+            <span className="font-semibold">Weekly backup.</span> <span className="text-muted">Save a copy to Files.</span>
           </span>
           <button className="min-h-10 px-2 text-sm text-muted" onClick={() => updateSettings({ backupNudgeDismissedAt: Date.now() })}>
             Later
@@ -113,175 +162,80 @@ export function Today({ settings, plan, goTo }: Props) {
         </div>
       )}
 
-      <Card data-stagger>
-        <div className="flex items-center gap-4">
-          <Ring value={week.plannedSessions ? week.completedSessions / week.plannedSessions : 0} size={84} label="Sessions this week">
-            <div>
-              <div className="tabular text-xl leading-none font-bold">
-                {week.completedSessions}/{week.plannedSessions}
-              </div>
-              <div className="text-[11px] text-muted">sessions</div>
-            </div>
-          </Ring>
-          <Ring value={week.plannedMinutes ? week.trainedMinutes / week.plannedMinutes : 0} size={84} label="Minutes this week">
-            <div>
-              <div className="tabular text-xl leading-none font-bold">{week.trainedMinutes}</div>
-              <div className="text-[11px] text-muted">of {week.plannedMinutes} min</div>
-            </div>
-          </Ring>
-          <div className="min-w-0 flex-1 text-right">
-            <div className="inline-flex items-center gap-1 text-accent">
-              <FlameIcon width={20} height={20} />
-              <span className="tabular text-2xl font-bold">{run}</span>
-            </div>
-            <div className="text-xs text-muted">session streak</div>
+      <div data-stagger className="px-1 pt-2">
+        <div className="text-sm text-muted">{formatDate(today, { weekday: 'long', month: 'long', day: 'numeric' })}</div>
+        <h2 className="text-2xl font-bold">{off ? "Can't go today" : rest ? 'Rest day' : shown!.title}</h2>
+        {shown && (
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-sm">
+            <span className="font-semibold">Est. {formatMinutes(est)}</span>
+            {session?.completed && <span className="font-semibold text-good">Completed · {session.minutes} min</span>}
+            <ShowHow lines={minutesHow(exercises)} />
           </div>
-        </div>
-        <div className="mt-2 flex items-center justify-between">
-          <span className="text-sm font-semibold">This week</span>
-          <ShowHow lines={week.lines} />
-        </div>
-      </Card>
-
-      <div data-stagger className="flex items-center justify-between rounded-2xl border border-line bg-surface px-4 py-3">
-        <div>
-          <div className="text-sm text-muted">Jump program</div>
-          <div className="font-semibold">
-            {jump.phaseName} · week {jump.weekInPhase} of 4
-          </div>
-        </div>
-        <div className="tabular text-sm text-muted">Week {jump.week}/12</div>
+        )}
+        {shown && est > limit && settings.schoolDays[weekdayOf(today)] && (
+          <p className="mt-2 rounded-xl bg-accent-soft px-3 py-2 text-sm font-semibold text-ink">
+            Over {limit / 60} hours on a school day ({formatMinutes(est)}). Trim an accessory or two to protect homework time.
+          </p>
+        )}
       </div>
 
-      {shown && (
-        <div data-stagger className="flex items-start justify-between gap-3 px-1 pt-2">
-          <div className="min-w-0">
-            <div className="text-sm text-muted">{formatDate(today, { weekday: 'long', month: 'long', day: 'numeric' })}</div>
-            <h2 className="text-xl font-bold">{shown.title}</h2>
-            <div className="text-sm text-muted">
-              {shown.kind === 'rest' ? 'Recovery day' : `${shown.plannedMinutes} min planned`}
-              {session?.completed && ' · Completed'}
-            </div>
-          </div>
-          {untouched && (
-            <button onClick={() => setSwitching(true)} className="min-h-10 shrink-0 rounded-lg bg-surface-2 px-3 text-sm font-semibold">
-              Switch
-            </button>
-          )}
-        </div>
-      )}
-
-      {shown?.kind === 'rest' && !session && (
+      {off && (
         <Card data-stagger>
-          <p className="text-muted">Rest day. Sleep, eat well and let your legs recover. Want to train anyway? Tap Switch to pick a session.</p>
+          <p className="text-muted">You marked today as a day you can't go. Its work moved to the rest of the week.</p>
+          <Button variant="soft" className="mt-3 w-full" onClick={() => goTo('week')}>
+            See the week
+          </Button>
+        </Card>
+      )}
+      {rest && (
+        <Card data-stagger>
+          <p className="text-muted">{WEEKDAY_NAMES[weekdayOf(today)]} is a rest day. Only your daily push-ups, pull-ups and sit-ups.</p>
+          <Button variant="soft" className="mt-3 w-full" onClick={() => goTo('daily')}>
+            Go to Daily
+          </Button>
         </Card>
       )}
 
-      {shown && shown.kind !== 'rest' && (
-        <>
-          <SessionTimer session={session} ensureSession={ensureSession} />
-          {shown.blocks.map((block, i) => (
-            <BlockCard
-              key={block.blockId + i}
-              block={block}
-              index={i}
-              ensureSession={ensureSession}
-              date={today}
-              history={sessions}
-              settings={settings}
-              live
-              onOpenHoops={() => goTo('hoops')}
-            />
-          ))}
+      {shown &&
+        exercises.map((e, i) => (
+          <ExerciseCard key={e.exId + i} exercise={e} index={i} ensureSession={ensureSession} date={today} history={sessions} settings={settings} live />
+        ))}
+
+      {shown && (
+        <div data-stagger className="flex gap-2 pt-1">
+          {untouched && (
+            <Button variant="soft" className="flex-1" onClick={cantGo}>
+              Can't go today
+            </Button>
+          )}
           {!session?.completed && (
-            <Button data-stagger className="w-full" onClick={() => setFinishing(true)}>
+            <Button className="flex-1" onClick={() => setFinishing(true)}>
               Finish session
             </Button>
           )}
-        </>
-      )}
-
-      <Sheet open={switching} onClose={() => setSwitching(false)} title="Do a different session today">
-        <div className="flex flex-col gap-2 pb-2">
-          {WEEK_ORDER.map((wd) => {
-            const d = plan.find((p) => p.weekday === wd)!
-            return (
-              <button key={wd} onClick={() => switchTo(wd)} className="min-h-14 rounded-xl border border-line bg-surface px-4 py-2 text-left">
-                <div className="font-semibold">{d.title}</div>
-                <div className="text-sm text-muted">
-                  {WEEKDAY_NAMES[wd]} · {d.kind === 'rest' ? 'Rest' : `${planMinutes(d)} min`}
-                </div>
-              </button>
-            )
-          })}
-        </div>
-      </Sheet>
-
-      {finishing && <FinishSheet session={session} planned={shown?.plannedMinutes ?? 0} ensureSession={ensureSession} onClose={() => setFinishing(false)} />}
-    </div>
-  )
-}
-
-/** Session clock. Ticks in its own component so the rest of the page never redraws mid-tap. */
-function SessionTimer({ session, ensureSession }: { session?: Session; ensureSession: () => Promise<number> }) {
-  const [now, setNow] = useState(Date.now())
-  const running = !!session?.timerStartedAt
-  useEffect(() => {
-    if (!running) return
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [running])
-
-  const toggle = async () => {
-    const id = await ensureSession()
-    await updateSession(id, (s) => {
-      const n = Date.now()
-      if (s.timerStartedAt) {
-        s.elapsedMs += n - s.timerStartedAt
-        s.timerStartedAt = null
-        s.minutes = Math.round(s.elapsedMs / 60_000)
-      } else s.timerStartedAt = n
-    })
-  }
-
-  return (
-    <div data-stagger className="flex items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
-      {session?.completed && !running ? (
-        <div className="flex-1">
-          <div className="text-sm text-muted">Trained</div>
-          <div className="tabular text-3xl font-bold">{session.minutes} min</div>
-        </div>
-      ) : (
-        <div className="flex-1">
-          <div className="text-sm text-muted">Session time</div>
-          <div className="tabular text-3xl font-bold">{formatClock(session ? elapsedOf(session, now) : 0)}</div>
         </div>
       )}
-      <button
-        onClick={toggle}
-        aria-label={running ? 'Pause session timer' : 'Start session timer'}
-        className={`grid h-14 w-14 place-items-center rounded-full ${running ? 'bg-surface-2 text-ink' : 'bg-accent text-accent-ink'}`}
-      >
-        {running ? <PauseIcon /> : <PlayIcon />}
-      </button>
+
+      {finishing && <FinishSheet session={session} estimate={est} ensureSession={ensureSession} onClose={() => setFinishing(false)} />}
     </div>
   )
 }
 
 function FinishSheet({
   session,
-  planned,
+  estimate,
   ensureSession,
   onClose,
 }: {
   session?: Session
-  planned: number
+  estimate: number
   ensureSession: () => Promise<number>
   onClose: () => void
 }) {
   const toast = useToast()
-  const timed = session ? Math.round(elapsedOf(session) / 60_000) : 0
-  const [minutes, setMinutes] = useState(String(timed || planned))
+  const firstAt = session?.exercises.flatMap((e) => e.logs.map((l) => l.at)).reduce((a, b) => Math.min(a, b), Infinity) ?? Infinity
+  const sinceFirst = Number.isFinite(firstAt) ? Math.round((Date.now() - firstAt) / 60_000) : null
+  const [minutes, setMinutes] = useState(String(estimate))
   const [note, setNote] = useState(session?.note ?? '')
   const [open, setOpen] = useState(true)
   const close = () => {
@@ -291,10 +245,17 @@ function FinishSheet({
   return (
     <Sheet open={open} onClose={close} title="Finish session">
       <div className="space-y-4 pb-2">
-        <p className="text-sm text-muted">
-          {timed ? `The timer says ${timed} min.` : 'No timer was running, so this starts from the planned time.'} Adjust if needed.
-        </p>
         <NumberInput label="Minutes trained" suffix="min" value={minutes} onChange={(e) => setMinutes(e.target.value)} inputMode="numeric" />
+        <div className="flex flex-wrap gap-2 text-sm">
+          <button className="min-h-10 rounded-lg bg-surface-2 px-3" onClick={() => setMinutes(String(estimate))}>
+            Estimate: {estimate} min
+          </button>
+          {sinceFirst !== null && sinceFirst > 0 && (
+            <button className="min-h-10 rounded-lg bg-surface-2 px-3" onClick={() => setMinutes(String(sinceFirst))}>
+              Since first set: {sinceFirst} min
+            </button>
+          )}
+        </div>
         <OptionalNote value={note} onChange={setNote} />
         <Button
           className="w-full"
@@ -302,9 +263,6 @@ function FinishSheet({
             const m = Math.max(0, Math.round(Number(minutes) || 0))
             const id = await ensureSession()
             await updateSession(id, (s) => {
-              // Keep the clock in step with the confirmed minutes, in case the timer is restarted later.
-              s.timerStartedAt = null
-              s.elapsedMs = m * 60_000
               s.minutes = m
               s.completed = true
               s.note = note.trim() || undefined

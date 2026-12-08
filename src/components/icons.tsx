@@ -67,9 +67,15 @@ export const TodayIcon = (p: P) => (
     <path d="M8 3v4M16 3v4M4 10h16" />
   </svg>
 )
-export const LogIcon = (p: P) => (
+export const WeekIcon = (p: P) => (
   <svg {...base(p)}>
-    <path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01" />
+    <rect x="3.5" y="5" width="17" height="15" rx="3" />
+    <path d="M3.5 10h17M8 3v4M16 3v4M7.5 14h2M11 14h2M14.5 14h2M7.5 17h2" />
+  </svg>
+)
+export const DailyIcon = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M4 10v4M20 10v4M7 7v10M17 7v10M7 12h10" />
   </svg>
 )
 export const ProgressIcon = (p: P) => (
